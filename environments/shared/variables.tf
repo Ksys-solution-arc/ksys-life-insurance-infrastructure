@@ -26,3 +26,9 @@ variable "github_app_repo" {
   type        = string
   default     = "ksys-Life-insurance-app-code"
 }
+
+variable "github_app_subject_prefix" {
+  description = "OIDC subject start for the app repository if it uses immutable subjects; null = repo:<org>/<repo>"
+  type        = string
+  default     = null
+}

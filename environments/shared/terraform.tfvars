@@ -16,3 +16,7 @@ repositories = [
 
 github_org      = "Ksys-solution-arc"
 github_app_repo = "ksys-Life-insurance-app-code"
+
+# If the app repository uses immutable OIDC subjects, set its prefix (otherwise leave commented):
+#   gh api repos/Ksys-solution-arc/ksys-Life-insurance-app-code/actions/oidc/customization/sub --jq .sub_claim_prefix
+# github_app_subject_prefix = "repo:Ksys-solution-arc@366627928/ksys-Life-insurance-app-code@<repo id>"

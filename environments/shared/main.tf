@@ -15,4 +15,6 @@ module "ecr" {
   enable_github_push = true
   github_org         = var.github_org
   github_app_repo    = var.github_app_repo
+
+  github_app_subject_prefix = var.github_app_subject_prefix
 }

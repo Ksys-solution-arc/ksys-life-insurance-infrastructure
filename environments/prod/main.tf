@@ -206,7 +206,8 @@ module "documents_bucket" {
   force_destroy = var.environment != "prod"
 
   # Who read or wrote which claim document: S3 server access logs in the logs bucket.
-  access_log_bucket = module.logs_bucket.id
+  enable_access_logs = true
+  access_log_bucket  = module.logs_bucket.id
 }
 
 module "logs_bucket" {
