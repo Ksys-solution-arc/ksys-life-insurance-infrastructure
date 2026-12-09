@@ -5,7 +5,7 @@
 #   gateway (deployed from the app's Kubernetes repo) serves both portals and routes /api/*
 #   services -> RDS PostgreSQL, Secrets Manager, S3 documents        (IAM via EKS Pod Identity)
 #   Kong data planes -> ElastiCache Valkey (shared rate-limiting counters)
-#   app repo CI -> ECR (GitHub OIDC role)                              EKS nodes pull from ECR
+#   EKS nodes pull images from ECR (environments/shared: repositories + the app CI push role)
 #   cluster add-ons are installed from the separate add-on (platform) repository; the IAM roles
 #   and Pod Identity links they use are created here
 
@@ -19,15 +19,6 @@ locals {
   region       = data.aws_region.current.region
   staff_host   = "staff.${var.domain_name}"
   origin_host  = "origin.${var.domain_name}"
-  services = [
-    "customer-service",
-    "policy-service",
-    "premium-service",
-    "payment-service",
-    "claims-service",
-    "notification-service",
-    "frontend", # portal pages image (NGINX + static files)
-  ]
 }
 
 # Shared secret between CloudFront and the ALB (kept in Terraform state only).
@@ -69,11 +60,6 @@ module "iam" {
 
   cluster_name     = local.cluster_name
   route53_zone_arn = module.route53.zone_arn
-
-  enable_github_ecr_push = var.enable_ecr
-  github_org             = var.github_org
-  github_app_repo        = var.github_app_repo
-  ecr_repository_arns    = var.enable_ecr ? module.ecr[0].repository_arns : []
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -161,18 +147,6 @@ module "security_groups" {
   eks_cluster_security_group_id = module.eks.cluster_security_group_id
   gateway_port                  = var.gateway_port
   gateway_health_check_port     = var.gateway_health_check_port
-}
-
-# ---------------------------------------------------------------------------------------------
-# Container images (one registry, normally owned by prod; dev pulls from it)
-# ---------------------------------------------------------------------------------------------
-module "ecr" {
-  source = "../../modules/ecr"
-  count  = var.enable_ecr ? 1 : 0
-
-  prefix           = "ksys-life"
-  repositories     = local.services
-  pull_account_ids = var.ecr_pull_account_ids
 }
 
 # ---------------------------------------------------------------------------------------------

@@ -1,16 +1,21 @@
 # Terraform CI for the KSYS Life infrastructure.
 #
-#   pull request  -> static checks (fmt, validate, tflint, Checkov) -> plan dev + plan prod
-#                    (read-only role, plan in the job summary)
-#   push to main  -> static checks -> apply dev -> apply prod (waits for approval in the
-#                                                              "prod" GitHub environment)
+#   pull request  -> static checks (fmt, validate, tflint, Checkov) -> plan shared + dev (+ prod)
+#                    (read-only roles, plans in the job summary)
+#   push to main  -> static checks -> apply shared -> apply dev -> apply prod (waits for approval
+#                                                                    in the "prod" environment)
+#   Run workflow  -> manual run on main; target "all" (as a push) or one stack only
+#
+# prod is OFF until the repository variable PROD_ENABLED is "true": no prod plan, no prod apply.
+# Build dev first, set PROD_ENABLED when you are ready for prod (README > Adding prod).
 #
 # AWS access is GitHub OIDC only (roles from backend/state-bootstrap); no AWS keys are stored.
 # Cluster add-ons are not installed here: they live in the separate add-on repository.
-# Repository variables:
-#   TF_STATE_BUCKET_DEV, TF_STATE_BUCKET_PROD       state buckets
-#   TF_PLAN_ROLE_ARN_DEV, TF_PLAN_ROLE_ARN_PROD     ksys-terraform-plan-<env>
-#   TF_APPLY_ROLE_ARN_DEV, TF_APPLY_ROLE_ARN_PROD   ksys-terraform-apply-<env>
+# Repository variables (<ENV> = SHARED, DEV, PROD):
+#   TF_STATE_BUCKET_<ENV>      state bucket
+#   TF_PLAN_ROLE_ARN_<ENV>     ksys-terraform-plan-<env>
+#   TF_APPLY_ROLE_ARN_<ENV>    ksys-terraform-apply-<env>
+#   PROD_ENABLED               "true" once prod should be planned and applied
 #   AWS_REGION (optional, organization variable)    defaults to us-east-1
 name: Terraform CI
 
@@ -29,6 +34,12 @@ on:
       - ".tflint.hcl"
       - ".github/workflows/terraform-ci.yml"
   workflow_dispatch:
+    inputs:
+      target:
+        description: "What to apply: all (shared, dev, then prod if enabled) or one stack"
+        type: choice
+        options: [all, shared, dev, prod]
+        default: all
 
 permissions:
   contents: read
@@ -68,7 +79,7 @@ jobs:
 
       - name: terraform validate
         run: |
-          for dir in environments/dev environments/prod backend/state-bootstrap; do
+          for dir in environments/shared environments/dev environments/prod backend/state-bootstrap; do
             echo "::group::$dir"
             terraform -chdir="$dir" init -backend=false
             terraform -chdir="$dir" validate
@@ -119,11 +130,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - environment: dev
-            suffix: DEV
-          - environment: prod
-            suffix: PROD
+        # prod only once PROD_ENABLED is "true"
+        include: ${{ fromJSON(vars.PROD_ENABLED == 'true' && '[{"environment":"shared","suffix":"SHARED"},{"environment":"dev","suffix":"DEV"},{"environment":"prod","suffix":"PROD"}]' || '[{"environment":"shared","suffix":"SHARED"},{"environment":"dev","suffix":"DEV"}]') }}
     env:
       ENVIRONMENT: ${{ matrix.environment }}
       ROLE_ARN: ${{ vars[format('TF_PLAN_ROLE_ARN_{0}', matrix.suffix)] }}
@@ -170,10 +178,59 @@ jobs:
             echo '</details>'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  apply-shared:
+    name: Apply shared
+    needs: static
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && (inputs.target == 'all' || inputs.target == 'shared')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: shared
+    concurrency:
+      group: terraform-apply-shared
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ENVIRONMENT: shared
+      STATE_BUCKET: ${{ vars.TF_STATE_BUCKET_SHARED }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.TF_APPLY_ROLE_ARN_SHARED }}
+          role-session-name: tf-apply-shared-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: terraform init
+        run: terraform -chdir="environments/$ENVIRONMENT" init -backend-config=backend.hcl -backend-config="bucket=$STATE_BUCKET"
+
+      - name: terraform plan
+        run: terraform -chdir="environments/$ENVIRONMENT" plan -no-color -out=tfplan
+
+      - name: terraform apply
+        run: terraform -chdir="environments/$ENVIRONMENT" apply -no-color tfplan
+
   apply-dev:
     name: Apply dev
-    needs: static
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    needs: [static, apply-shared]
+    # After shared on a push or "all"; on its own for target "dev"
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      needs.static.result == 'success' &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && (inputs.target == 'all' || inputs.target == 'dev'))) &&
+      (needs.apply-shared.result == 'success' ||
+       (needs.apply-shared.result == 'skipped' && github.event_name == 'workflow_dispatch' && inputs.target == 'dev'))
     runs-on: ubuntu-latest
     timeout-minutes: 90
     environment: dev
@@ -211,7 +268,15 @@ jobs:
 
   apply-prod:
     name: Apply prod
-    needs: apply-dev
+    needs: [static, apply-dev]
+    # Only when PROD_ENABLED is "true": after dev on a push or "all"; on its own for target "prod"
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && vars.PROD_ENABLED == 'true' &&
+      needs.static.result == 'success' &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && (inputs.target == 'all' || inputs.target == 'prod'))) &&
+      (needs.apply-dev.result == 'success' ||
+       (needs.apply-dev.result == 'skipped' && github.event_name == 'workflow_dispatch' && inputs.target == 'prod'))
     runs-on: ubuntu-latest
     timeout-minutes: 90
     # Add required reviewers to the "prod" environment: the job waits for approval here.

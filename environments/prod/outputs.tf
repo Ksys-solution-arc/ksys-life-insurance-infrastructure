@@ -22,16 +22,6 @@ output "kubeconfig_command" {
   value       = "aws eks update-kubeconfig --region ${local.region} --name ${module.eks.cluster_name}"
 }
 
-output "ecr_repository_urls" {
-  description = "Image repositories (prod environment only)"
-  value       = var.enable_ecr ? module.ecr[0].repository_urls : {}
-}
-
-output "github_ecr_push_role_arn" {
-  description = "Set as the AWS_ROLE_ARN organization variable for the app CI"
-  value       = module.iam.github_ecr_push_role_arn
-}
-
 output "rds_address" {
   description = "PostgreSQL host for the services"
   value       = module.rds.address
@@ -70,18 +60,17 @@ output "cloudfront_distribution_id" {
 output "iam_roles" {
   description = "IAM roles created for this environment"
   value = {
-    eks_cluster     = module.iam.eks_cluster_role_arn
-    eks_node        = module.iam.eks_node_role_arn
-    ebs_csi         = module.iam.ebs_csi_role_arn
-    app             = module.iam.app_role_arn
-    db_migrate      = module.iam.db_migrate_role_arn
-    rds_monitoring  = module.iam.rds_monitoring_role_arn
-    vpc_flow_logs   = module.iam.vpc_flow_logs_role_arn
-    github_ecr_push = module.iam.github_ecr_push_role_arn
-    lb_controller   = module.iam.lb_controller_role_arn
-    external_dns    = module.iam.external_dns_role_arn
-    ext_secrets     = module.iam.external_secrets_role_arn
-    autoscaler      = module.iam.cluster_autoscaler_role_arn
+    eks_cluster    = module.iam.eks_cluster_role_arn
+    eks_node       = module.iam.eks_node_role_arn
+    ebs_csi        = module.iam.ebs_csi_role_arn
+    app            = module.iam.app_role_arn
+    db_migrate     = module.iam.db_migrate_role_arn
+    rds_monitoring = module.iam.rds_monitoring_role_arn
+    vpc_flow_logs  = module.iam.vpc_flow_logs_role_arn
+    lb_controller  = module.iam.lb_controller_role_arn
+    external_dns   = module.iam.external_dns_role_arn
+    ext_secrets    = module.iam.external_secrets_role_arn
+    autoscaler     = module.iam.cluster_autoscaler_role_arn
   }
 }
 

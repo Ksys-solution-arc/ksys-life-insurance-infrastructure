@@ -171,31 +171,6 @@ variable "cache_num_nodes" {
   default     = 1
 }
 
-# ---- Container registry and CI -----------------------------------------------------------------
-variable "enable_ecr" {
-  description = "Create the ECR repositories and the GitHub ECR push role in this environment (prod)"
-  type        = bool
-  default     = false
-}
-
-variable "ecr_pull_account_ids" {
-  description = "Other AWS accounts allowed to pull images (if dev runs in a separate account)"
-  type        = list(string)
-  default     = []
-}
-
-variable "github_org" {
-  description = "GitHub organization of the app repository"
-  type        = string
-  default     = "Ksys-solution-arc"
-}
-
-variable "github_app_repo" {
-  description = "App repository whose main branch may push images"
-  type        = string
-  default     = "ksys-Life-insurance-app-code"
-}
-
 # ---- Edge --------------------------------------------------------------------------------------
 variable "staff_allowed_cidrs" {
   description = "Networks allowed to open the staff portal (WAF); empty allows everyone"

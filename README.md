@@ -75,7 +75,7 @@ ksys-life-insurance-infrastructure/
 ├── modules/                 reusable building blocks (no provider config, no state)
 │   ├── vpc/                 VPC, 3 subnet tiers, NAT, S3 endpoint, flow logs
 │   ├── eks/                 cluster, access entries, add-ons, node group, Pod Identity
-│   ├── ecr/                 ksys-life/<service> repositories
+│   ├── ecr/                 ksys-life/<service> repositories, app CI push role
 │   ├── rds/                 PostgreSQL, parameter group, managed master secret
 │   ├── elasticache/         Valkey for Kong rate-limiting counters
 │   ├── s3/                  private bucket with secure defaults (documents, logs)
@@ -89,12 +89,13 @@ ksys-life-insurance-infrastructure/
 │   ├── waf/                 managed rules, rate limit, staff allow-list, logging
 │   └── monitoring/          SNS, alarms, dashboard, application log group
 ├── environments/
+│   ├── shared/              ECR repositories + the app CI push role (used by every environment)
 │   ├── dev/                 same main.tf as prod; smaller sizes in terraform.tfvars
-│   └── prod/
+│   └── prod/                built later: off until PROD_ENABLED (see "Adding prod")
 ├── backend/
-│   └── state-bootstrap/     state-dev and state-prod buckets, GitHub OIDC, Terraform CI roles
+│   └── state-bootstrap/     a state bucket + plan/apply roles per environment, GitHub OIDC
 ├── .github/workflows/
-│   └── terraform-ci.yml     fmt, validate, tflint, Checkov, plan on PR, apply dev then prod
+│   └── terraform-ci.yml     fmt, validate, tflint, Checkov, plan on PR, apply shared, dev, prod
 └── README.md
 ```
 
@@ -108,7 +109,7 @@ ksys-life-insurance-infrastructure/
 | `security-groups` | ALB SG (443 from CloudFront only), rules on the EKS cluster SG (Kong ports 8000/8100 from ALB), RDS SG (5432 from EKS only), cache SG (6379 from EKS only) | Only CloudFront → ALB → Kong → RDS / Valkey is open |
 | `rds` | PostgreSQL 18, gp3, encrypted, TLS forced, Multi-AZ in prod, backups, Enhanced Monitoring, Performance Insights, RDS-managed master password | One server for `customer_db` … `notification_db`, as in local Compose |
 | `elasticache` | Valkey 9.1 replication group (1 node in dev; primary + replica, Multi-AZ failover in prod), TLS + AUTH token, KMS at rest, slow log, secret `ksys-<env>/kong/redis` (host, port, password, tls) | Kong in Konnect hybrid mode has no database, so its data planes share rate-limit counters through the `redis` policy |
-| `ecr` | `ksys-life/<service>` × 6 + `ksys-life/frontend` (portal pages), MUTABLE tags, scan on push, lifecycle (keep 30) | Images pushed by the app CI; created in **prod** only, dev pulls from it |
+| `ecr` | `ksys-life/<service>` × 6 + `ksys-life/frontend` (portal pages), MUTABLE tags, scan on push, lifecycle (keep 30) | Images pushed by the app CI; created once by the **shared** stack, every environment pulls the same images |
 | `s3` | `documents` (SSE-KMS, claims documents), `logs` (ALB access logs) | Private, versioned, TLS-only, public access blocked |
 | `route53` | Public zone, aliases `<domain>`, `staff.<domain>` → CloudFront, `origin.<domain>` → ALB | Customer and staff portal host names |
 | `acm` | `origin.<domain>` (ALB) and `<domain>` + `staff.<domain>` (CloudFront), both in us-east-1 | CloudFront certificates must be in us-east-1, which is also the main region |
@@ -132,7 +133,7 @@ its job needs.
 | `ksys-<env>-db-migrate` | `iam` | `ksys/ksys-db-migrate` (Pod Identity) | Read the RDS master secret and the app DB secret | The DB init job creates the six databases and service logins; app pods never see the master password |
 | `ksys-<env>-rds-monitoring` | `iam` | RDS Enhanced Monitoring | `AmazonRDSEnhancedMonitoringRole` | OS-level database metrics every 60 s |
 | `ksys-<env>-vpc-flow-logs` | `iam` | VPC Flow Logs | Write to `/aws/vpc/ksys-<env>-flow-logs` only | Network audit trail |
-| `ksys-github-ecr-push` | `iam` (prod) | App repo CI, `main` branch only (GitHub OIDC) | ECR login + push to `ksys-life/*` | The central CI pushes images; its ARN is the `AWS_ROLE_ARN` org variable |
+| `ksys-github-ecr-push` | `ecr` (shared stack) | App repo CI, `main` branch only (GitHub OIDC) | ECR login + push to `ksys-life/*` | The central CI pushes images; its ARN is the `AWS_ROLE_ARN` org variable |
 | `ksys-<env>-aws-lb-controller` | `iam` | `kube-system/aws-load-balancer-controller` (Pod Identity) | Upstream controller policy v3.7.1 | Create extra AWS load balancers from Kubernetes |
 | `ksys-<env>-external-dns` | `iam` | `external-dns/external-dns` (Pod Identity) | Change records in this environment's zone only | DNS for Kubernetes hostnames |
 | `ksys-<env>-external-secrets` | `iam` | `external-secrets/external-secrets` (Pod Identity) | Read `ksys-<env>/*` secrets (not the RDS master secret) | Sync Secrets Manager into Kubernetes |
@@ -150,10 +151,15 @@ reused by `ksys-github-ecr-push`.
 
 ## Set up
 
+Today only **dev** is built; **prod** is added later (see *Adding prod*). Everything after the
+bootstrap runs through Terraform CI.
+
 Prerequisites: Terraform 1.17, AWS CLI v2 signed in as an admin of the account, a domain you
-control.
+control whose DNS is hosted at your registrar.
 
 ### 1. Bootstrap state and CI roles (once, from your machine)
+
+`terraform.tfvars` lists `environments = ["shared", "dev"]`.
 
 ```bash
 cd backend/state-bootstrap
@@ -165,46 +171,38 @@ terraform output
 Keep `backend/state-bootstrap/terraform.tfstate` safe (it is git-ignored). Set
 `create_github_oidc_provider = false` if the account already has the GitHub provider.
 
-### 2. Fill in the environment values
+### 2. Connect GitHub
 
-Edit `environments/<env>/terraform.tfvars`:
-
-- `domain_name` (prod `ksyslife.example.com`, dev `dev.ksyslife.example.com`)
-- `eks_public_access_cidrs` and `staff_allowed_cidrs`: your office / VPN public IPs
-- `cluster_admin_arns`: the role you use for AWS access (for example the SSO admin role)
-- `alarm_email`
-
-### 3. Apply prod first (it owns ECR and the ECR push role), then dev
-
-```bash
-cd environments/prod
-terraform init -backend-config=backend.hcl -backend-config="bucket=ksys-tfstate-prod-<account-id>"
-terraform plan -out=tfplan
-terraform apply tfplan
-```
-
-The first apply takes about 30–40 minutes (EKS, RDS Multi-AZ, CloudFront). It waits for the ACM
-certificates, so **delegate DNS while it runs**: copy `dns_name_servers` from the Route 53 zone
-to your registrar. For dev, add an NS record for `dev.<domain>` in the prod zone pointing to the
-dev zone's name servers.
-
-Commit `.terraform.lock.hcl` from each environment after the first init.
-
-### 4. Connect GitHub
-
-In **this** repository (Settings › Secrets and variables › Actions › Variables):
+In **this** repository (Settings › Secrets and variables › Actions › Variables), for
+`<ENV>` = `SHARED` and `DEV`:
 
 | Variable | Value (from `state-bootstrap` outputs) |
 |---|---|
-| `TF_STATE_BUCKET_DEV` / `TF_STATE_BUCKET_PROD` | `state_buckets` |
-| `TF_PLAN_ROLE_ARN_DEV` / `TF_PLAN_ROLE_ARN_PROD` | `terraform_plan_role_arns` |
-| `TF_APPLY_ROLE_ARN_DEV` / `TF_APPLY_ROLE_ARN_PROD` | `terraform_apply_role_arns` |
+| `TF_STATE_BUCKET_<ENV>` | `state_buckets` |
+| `TF_PLAN_ROLE_ARN_<ENV>` | `terraform_plan_role_arns` |
+| `TF_APPLY_ROLE_ARN_<ENV>` | `terraform_apply_role_arns` |
 
-Create the environments **dev** and **prod** (Settings › Environments) and add required
-reviewers to **prod**.
+Do **not** set `PROD_ENABLED` yet. Create the environments **shared** and **dev** (Settings ›
+Environments).
+
+### 3. Fill in the dev values and build
+
+Edit `environments/dev/terraform.tfvars`: `domain_name` (for example `dev.ksyslife.example.com`),
+`eks_public_access_cidrs` and `staff_allowed_cidrs` (your office / VPN public IPs),
+`cluster_admin_arns` (the role you use for AWS access) and `alarm_email`. Commit the provider lock
+files too (`terraform -chdir=environments/<shared|dev> init -backend=false`, then add
+`.terraform.lock.hcl`). Open a pull request, check the plans, merge.
+
+The merge applies **shared** (image repositories) then **dev**. The dev apply waits for its
+certificates (about 30 minutes in all). While it runs, delegate the dev zone at your registrar:
+in your domain's DNS settings add four **NS** records named `dev`, one per name server of the new
+zone `dev.<domain>` (Route 53 › Hosted zones › `dev.<domain>` › NS).
+
+### 4. After the first build
 
 In the **organization** (for the app CI): `AWS_REGION = us-east-1` and
-`AWS_ROLE_ARN = <prod output github_ecr_push_role_arn>`.
+`AWS_ROLE_ARN = <shared output github_ecr_push_role_arn>` (printed at the end of the
+**Apply shared** log).
 
 ### 5. Set the application database password (once per environment)
 
@@ -234,14 +232,32 @@ It is set outside Terraform so the value never reaches Terraform state.
 | Secrets in pods | via External Secrets (add-on repository) reading `ksys-<env>/...`; its role cannot read the RDS master secret |
 | Health check | the ALB checks each Kong pod on `GET /status/ready` (port 8100); it turns healthy once the pod has its configuration from Konnect |
 
+## Adding prod
+
+When you are ready for production:
+
+1. `backend/state-bootstrap/terraform.tfvars`: `environments = ["shared", "dev", "prod"]`, then
+   `terraform apply` there (from your machine) and add the `TF_*_PROD` variables from its outputs.
+2. Create the GitHub environment **prod** with required reviewers.
+3. Fill in `environments/prod/terraform.tfvars` (pull request, merge).
+4. Set the repository variable `PROD_ENABLED = true`, then **Actions › Terraform CI › Run workflow**
+   with target **prod** and approve it. While it waits for its certificates, copy the four name
+   servers of the new zone `<domain>` to your registrar.
+5. **Before** the registrar switches to those name servers (or right after): in the new prod zone
+   add an **NS** record `dev` with the dev zone's four name servers. The dev address keeps working,
+   now delegated from the prod zone instead of the registrar.
+
+From then on every merge applies shared, dev, then prod after approval.
+
 ## Terraform CI
 
 `.github/workflows/terraform-ci.yml`:
 
 | Event | Jobs |
 |---|---|
-| Pull request | `terraform fmt`, `validate`, `tflint`, **Checkov** (fails on any failed check) → plan dev and prod with the read-only role; plans appear in the run summary |
-| Push to `main` | Static checks → apply dev → apply prod after approval in the `prod` environment |
+| Pull request | `terraform fmt`, `validate`, `tflint`, **Checkov** (fails on any failed check) → plan shared and dev (and prod once enabled) with the read-only roles; plans appear in the run summary |
+| Push to `main` | Static checks → apply shared → apply dev → apply prod after approval in the `prod` environment (only when `PROD_ENABLED` is `true`) |
+| Run workflow | Same as a push for target `all`; target `shared`, `dev` or `prod` applies only that stack |
 
 ### Checkov
 

@@ -11,9 +11,9 @@ variable "name_prefix" {
 }
 
 variable "environments" {
-  description = "One state bucket and one plan/apply role pair per environment"
+  description = "Environments that get a state bucket and plan/apply roles: shared (ECR), dev, and prod once it is built"
   type        = list(string)
-  default     = ["dev", "prod"]
+  default     = ["shared", "dev", "prod"]
 }
 
 variable "github_org" {

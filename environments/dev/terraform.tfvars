@@ -38,8 +38,6 @@ db_deletion_protection   = false
 cache_node_type = "cache.t4g.micro"
 cache_num_nodes = 1
 
-# ---- Registry: images live in the prod environment's ECR -----------------------------------------
-enable_ecr = false
 
 # ---- Edge and monitoring -----------------------------------------------------------------------
 staff_allowed_cidrs = []

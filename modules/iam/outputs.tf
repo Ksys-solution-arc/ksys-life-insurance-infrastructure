@@ -33,11 +33,6 @@ output "vpc_flow_logs_role_arn" {
   value       = aws_iam_role.vpc_flow_logs.arn
 }
 
-output "github_ecr_push_role_arn" {
-  description = "Set as the AWS_ROLE_ARN organization variable for the app CI (null when disabled)"
-  value       = var.enable_github_ecr_push ? aws_iam_role.github_ecr_push[0].arn : null
-}
-
 output "lb_controller_role_arn" {
   description = "AWS Load Balancer Controller role (Pod Identity)"
   value       = aws_iam_role.lb_controller.arn

@@ -38,10 +38,6 @@ db_deletion_protection   = true
 cache_node_type = "cache.t4g.medium"
 cache_num_nodes = 2
 
-# ---- Registry: prod owns the image repositories and the app CI push role -----------------------
-enable_ecr = true
-# If dev runs in a different AWS account, allow it to pull:
-# ecr_pull_account_ids = ["444455556666"]
 
 # ---- Edge and monitoring -----------------------------------------------------------------------
 # Restrict the staff portal to office / VPN networks:

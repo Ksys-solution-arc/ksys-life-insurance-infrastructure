@@ -36,7 +36,6 @@ locals {
   account_id    = data.aws_caller_identity.current.account_id
   region        = data.aws_region.current.region
   aws_policy    = "arn:${local.partition}:iam::aws:policy"
-  oidc_host     = "token.actions.githubusercontent.com"
   flow_log_name = "/aws/vpc/${var.name_prefix}-flow-logs"
 }
 
@@ -282,80 +281,6 @@ resource "aws_iam_role_policy" "vpc_flow_logs" {
   name   = "write-flow-logs"
   role   = aws_iam_role.vpc_flow_logs.id
   policy = data.aws_iam_policy_document.vpc_flow_logs.json
-}
-
-# ---------------------------------------------------------------------------------------------
-# 8. GitHub Actions ECR push (app repository, main branch only)
-#    Uses the OIDC provider created by backend/state-bootstrap.
-# ---------------------------------------------------------------------------------------------
-data "aws_iam_openid_connect_provider" "github" {
-  count = var.enable_github_ecr_push ? 1 : 0
-  url   = "https://${local.oidc_host}"
-}
-
-data "aws_iam_policy_document" "github_ecr_push_trust" {
-  count = var.enable_github_ecr_push ? 1 : 0
-
-  statement {
-    actions = ["sts:AssumeRoleWithWebIdentity"]
-
-    principals {
-      type        = "Federated"
-      identifiers = [data.aws_iam_openid_connect_provider.github[0].arn]
-    }
-
-    condition {
-      test     = "StringEquals"
-      variable = "${local.oidc_host}:aud"
-      values   = ["sts.amazonaws.com"]
-    }
-
-    condition {
-      test     = "StringEquals"
-      variable = "${local.oidc_host}:sub"
-      values   = ["repo:${var.github_org}/${var.github_app_repo}:ref:refs/heads/${var.github_branch}"]
-    }
-  }
-}
-
-resource "aws_iam_role" "github_ecr_push" {
-  count                = var.enable_github_ecr_push ? 1 : 0
-  name                 = var.github_ecr_push_role_name
-  description          = "GitHub Actions in ${var.github_org}/${var.github_app_repo} (${var.github_branch}) pushes images to ECR"
-  assume_role_policy   = data.aws_iam_policy_document.github_ecr_push_trust[0].json
-  max_session_duration = 3600
-}
-
-data "aws_iam_policy_document" "github_ecr_push" {
-  count = var.enable_github_ecr_push ? 1 : 0
-
-  statement {
-    sid       = "EcrLogin"
-    actions   = ["ecr:GetAuthorizationToken"]
-    resources = ["*"]
-  }
-
-  statement {
-    sid = "EcrPush"
-    actions = [
-      "ecr:BatchCheckLayerAvailability",
-      "ecr:BatchGetImage",
-      "ecr:GetDownloadUrlForLayer",
-      "ecr:InitiateLayerUpload",
-      "ecr:UploadLayerPart",
-      "ecr:CompleteLayerUpload",
-      "ecr:PutImage",
-      "ecr:DescribeRepositories",
-    ]
-    resources = var.ecr_repository_arns
-  }
-}
-
-resource "aws_iam_role_policy" "github_ecr_push" {
-  count  = var.enable_github_ecr_push ? 1 : 0
-  name   = "ecr-push"
-  role   = aws_iam_role.github_ecr_push[0].id
-  policy = data.aws_iam_policy_document.github_ecr_push[0].json
 }
 
 # ---------------------------------------------------------------------------------------------

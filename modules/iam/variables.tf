@@ -37,39 +37,3 @@ variable "route53_zone_arn" {
   description = "Hosted zone external-dns may change"
   type        = string
 }
-
-variable "enable_github_ecr_push" {
-  description = "Create the role the app repository's CI uses to push images to ECR"
-  type        = bool
-  default     = false
-}
-
-variable "github_ecr_push_role_name" {
-  description = "Name of the ECR push role (the app CI docs expect ksys-github-ecr-push)"
-  type        = string
-  default     = "ksys-github-ecr-push"
-}
-
-variable "github_org" {
-  description = "GitHub organization of the app repository (case-sensitive)"
-  type        = string
-  default     = "Ksys-solution-arc"
-}
-
-variable "github_app_repo" {
-  description = "App repository name (case-sensitive)"
-  type        = string
-  default     = "ksys-Life-insurance-app-code"
-}
-
-variable "github_branch" {
-  description = "Only workflows on this branch may push images"
-  type        = string
-  default     = "main"
-}
-
-variable "ecr_repository_arns" {
-  description = "ECR repositories the push role may write to"
-  type        = list(string)
-  default     = []
-}
