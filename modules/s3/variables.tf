@@ -56,3 +56,9 @@ variable "policy_documents" {
   type        = list(string)
   default     = []
 }
+
+variable "enable_access_logs" {
+  description = "Send server access logs to access_log_bucket. A plain true/false so Terraform knows the count at plan time, even before the log bucket exists."
+  type        = bool
+  default     = false
+}
