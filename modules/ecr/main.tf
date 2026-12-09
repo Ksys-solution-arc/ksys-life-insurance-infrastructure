@@ -118,7 +118,7 @@ data "aws_iam_policy_document" "github_ecr_push_trust" {
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_org}/${var.github_app_repo}:ref:refs/heads/${var.github_branch}"]
+      values   = ["${coalesce(var.github_app_subject_prefix, "repo:${var.github_org}/${var.github_app_repo}")}:ref:refs/heads/${var.github_branch}"]
     }
   }
 }

@@ -33,3 +33,9 @@ variable "create_github_oidc_provider" {
   type        = bool
   default     = true
 }
+
+variable "github_oidc_subject_prefix" {
+  description = "OIDC subject start when the repository uses immutable subjects (gh api repos/<org>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix); null = repo:<org>/<repo>"
+  type        = string
+  default     = null
+}

@@ -56,3 +56,9 @@ variable "github_branch" {
   type        = string
   default     = "main"
 }
+
+variable "github_app_subject_prefix" {
+  description = "OIDC subject start for the app repository when it uses immutable subjects (gh api repos/<org>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix); null = repo:<org>/<repo>"
+  type        = string
+  default     = null
+}

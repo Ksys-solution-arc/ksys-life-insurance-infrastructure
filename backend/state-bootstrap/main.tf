@@ -13,6 +13,7 @@ locals {
   partition    = data.aws_partition.current.partition
   envs         = toset(var.environments)
   repo         = "${var.github_org}/${var.github_infra_repo}"
+  sub_prefix   = coalesce(var.github_oidc_subject_prefix, "repo:${local.repo}")
   oidc_host    = "token.actions.githubusercontent.com"
   oidc_arn     = var.create_github_oidc_provider ? aws_iam_openid_connect_provider.github[0].arn : data.aws_iam_openid_connect_provider.github[0].arn
   bucket_names = { for env in local.envs : env => "${var.name_prefix}-tfstate-${env}-${local.account_id}" }
@@ -162,7 +163,7 @@ data "aws_iam_policy_document" "plan_trust" {
     condition {
       test     = "StringEquals"
       variable = "${local.oidc_host}:sub"
-      values   = ["repo:${local.repo}:pull_request"]
+      values   = ["${local.sub_prefix}:pull_request"]
     }
   }
 }
@@ -276,7 +277,7 @@ data "aws_iam_policy_document" "apply_trust" {
     condition {
       test     = "StringEquals"
       variable = "${local.oidc_host}:sub"
-      values   = ["repo:${local.repo}:environment:${each.key}"]
+      values   = ["${local.sub_prefix}:environment:${each.key}"]
     }
   }
 }
