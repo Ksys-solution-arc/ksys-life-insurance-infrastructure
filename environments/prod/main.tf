@@ -1,0 +1,358 @@
+# KSYS Life Insurance environment: wires the modules together.
+# dev and prod use this same file; only terraform.tfvars and backend.hcl differ.
+#
+#   Internet -> Route 53 -> CloudFront (+ WAF) -> ALB -> Kong pods (ip target group)
+#   gateway (deployed from the app's Kubernetes repo) serves both portals and routes /api/*
+#   services -> RDS PostgreSQL, Secrets Manager, S3 documents        (IAM via EKS Pod Identity)
+#   Kong data planes -> ElastiCache Valkey (shared rate-limiting counters)
+#   app repo CI -> ECR (GitHub OIDC role)                              EKS nodes pull from ECR
+#   cluster add-ons are installed from the separate add-on (platform) repository; the IAM roles
+#   and Pod Identity links they use are created here
+
+data "aws_caller_identity" "current" {}
+data "aws_region" "current" {}
+
+locals {
+  name_prefix  = "ksys-${var.environment}"
+  cluster_name = "ksys-${var.environment}-eks"
+  account_id   = data.aws_caller_identity.current.account_id
+  region       = data.aws_region.current.region
+  staff_host   = "staff.${var.domain_name}"
+  origin_host  = "origin.${var.domain_name}"
+  services = [
+    "customer-service",
+    "policy-service",
+    "premium-service",
+    "payment-service",
+    "claims-service",
+    "notification-service",
+    "frontend", # portal pages image (NGINX + static files)
+  ]
+}
+
+# Shared secret between CloudFront and the ALB (kept in Terraform state only).
+resource "random_password" "origin_verify" {
+  length  = 40
+  special = false
+}
+
+# ---------------------------------------------------------------------------------------------
+# Encryption keys
+# ---------------------------------------------------------------------------------------------
+module "kms" {
+  source      = "../../modules/kms"
+  name_prefix = local.name_prefix
+
+  keys = {
+    eks = { description = "EKS Kubernetes secrets envelope encryption" }
+    rds = { description = "RDS, ElastiCache and their secrets" }
+    s3  = { description = "Claims documents bucket" }
+    logs = {
+      description        = "CloudWatch Logs and alarm notifications"
+      service_principals = ["logs.${local.region}.amazonaws.com", "cloudwatch.amazonaws.com"]
+    }
+  }
+}
+
+# ---------------------------------------------------------------------------------------------
+# IAM roles (all of them)
+# ---------------------------------------------------------------------------------------------
+module "iam" {
+  source      = "../../modules/iam"
+  name_prefix = local.name_prefix
+
+  eks_kms_key_arn      = module.kms.key_arns["eks"]
+  app_secret_arns      = [aws_secretsmanager_secret.app_db_password.arn]
+  db_master_secret_arn = module.rds.master_user_secret_arn
+  documents_bucket_arn = module.documents_bucket.arn
+  app_kms_key_arns     = [module.kms.key_arns["rds"], module.kms.key_arns["s3"]]
+
+  cluster_name     = local.cluster_name
+  route53_zone_arn = module.route53.zone_arn
+
+  enable_github_ecr_push = var.enable_ecr
+  github_org             = var.github_org
+  github_app_repo        = var.github_app_repo
+  ecr_repository_arns    = var.enable_ecr ? module.ecr[0].repository_arns : []
+}
+
+# ---------------------------------------------------------------------------------------------
+# Network
+# ---------------------------------------------------------------------------------------------
+module "vpc" {
+  source      = "../../modules/vpc"
+  name_prefix = local.name_prefix
+
+  cidr                    = var.vpc_cidr
+  az_count                = var.az_count
+  single_nat_gateway      = var.single_nat_gateway
+  flow_logs_role_arn      = module.iam.vpc_flow_logs_role_arn
+  flow_logs_kms_key_arn   = module.kms.key_arns["logs"]
+  flow_log_retention_days = var.log_retention_days
+}
+
+# ---------------------------------------------------------------------------------------------
+# Kubernetes
+# ---------------------------------------------------------------------------------------------
+module "eks" {
+  source = "../../modules/eks"
+
+  cluster_name        = local.cluster_name
+  kubernetes_version  = var.kubernetes_version
+  cluster_role_arn    = module.iam.eks_cluster_role_arn
+  node_role_arn       = module.iam.eks_node_role_arn
+  ebs_csi_role_arn    = module.iam.ebs_csi_role_arn
+  subnet_ids          = module.vpc.private_subnet_ids
+  secrets_kms_key_arn = module.kms.key_arns["eks"]
+  log_kms_key_arn     = module.kms.key_arns["logs"]
+  log_retention_days  = var.log_retention_days
+
+  endpoint_public_access = true
+  public_access_cidrs    = var.eks_public_access_cidrs
+  admin_principal_arns   = var.cluster_admin_arns
+
+  node_instance_types = var.node_instance_types
+  node_capacity_type  = var.node_capacity_type
+  node_min_size       = var.node_min_size
+  node_desired_size   = var.node_desired_size
+  node_max_size       = var.node_max_size
+
+  pod_identities = {
+    app = {
+      namespace       = "ksys"
+      service_account = "ksys-app"
+      role_arn        = module.iam.app_role_arn
+    }
+    db_migrate = {
+      namespace       = "ksys"
+      service_account = "ksys-db-migrate"
+      role_arn        = module.iam.db_migrate_role_arn
+    }
+    # Cluster add-ons (installed from the add-on repository); its Helm values must use these
+    # namespaces and service account names.
+    aws_load_balancer_controller = {
+      namespace       = "kube-system"
+      service_account = "aws-load-balancer-controller"
+      role_arn        = module.iam.lb_controller_role_arn
+    }
+    external_dns = {
+      namespace       = "external-dns"
+      service_account = "external-dns"
+      role_arn        = module.iam.external_dns_role_arn
+    }
+    external_secrets = {
+      namespace       = "external-secrets"
+      service_account = "external-secrets"
+      role_arn        = module.iam.external_secrets_role_arn
+    }
+    cluster_autoscaler = {
+      namespace       = "kube-system"
+      service_account = "cluster-autoscaler"
+      role_arn        = module.iam.cluster_autoscaler_role_arn
+    }
+  }
+}
+
+module "security_groups" {
+  source      = "../../modules/security-groups"
+  name_prefix = local.name_prefix
+
+  vpc_id                        = module.vpc.vpc_id
+  eks_cluster_security_group_id = module.eks.cluster_security_group_id
+  gateway_port                  = var.gateway_port
+  gateway_health_check_port     = var.gateway_health_check_port
+}
+
+# ---------------------------------------------------------------------------------------------
+# Container images (one registry, normally owned by prod; dev pulls from it)
+# ---------------------------------------------------------------------------------------------
+module "ecr" {
+  source = "../../modules/ecr"
+  count  = var.enable_ecr ? 1 : 0
+
+  prefix           = "ksys-life"
+  repositories     = local.services
+  pull_account_ids = var.ecr_pull_account_ids
+}
+
+# ---------------------------------------------------------------------------------------------
+# Database
+# ---------------------------------------------------------------------------------------------
+module "rds" {
+  source      = "../../modules/rds"
+  name_prefix = local.name_prefix
+
+  instance_class        = var.db_instance_class
+  allocated_storage     = var.db_allocated_storage
+  max_allocated_storage = var.db_max_allocated_storage
+  multi_az              = var.db_multi_az
+  backup_retention_days = var.db_backup_retention_days
+  deletion_protection   = var.db_deletion_protection
+  subnet_ids            = module.vpc.database_subnet_ids
+  security_group_id     = module.security_groups.rds_security_group_id
+  kms_key_arn           = module.kms.key_arns["rds"]
+  monitoring_role_arn   = module.iam.rds_monitoring_role_arn
+}
+
+# The single DB_PASSWORD the six service logins share. Terraform creates the empty secret;
+# the value is set once outside Terraform (see README) so it never lands in state.
+resource "aws_secretsmanager_secret" "app_db_password" {
+  #checkov:skip=CKV2_AWS_57:Shared by six service logins; rotate by hand (see README) until a rotation Lambda exists
+  name                    = "${local.name_prefix}/app/db-password"
+  description             = "Password of the six KSYS service database logins (letters and digits only)"
+  kms_key_id              = module.kms.key_arns["rds"]
+  recovery_window_in_days = var.environment == "prod" ? 30 : 7
+}
+
+# ---------------------------------------------------------------------------------------------
+# Kong rate-limiting cache: Konnect hybrid data planes share counters here ("redis" policy)
+# ---------------------------------------------------------------------------------------------
+module "elasticache" {
+  source      = "../../modules/elasticache"
+  name_prefix = local.name_prefix
+
+  node_type                   = var.cache_node_type
+  num_nodes                   = var.cache_num_nodes
+  subnet_ids                  = module.vpc.database_subnet_ids
+  security_group_id           = module.security_groups.cache_security_group_id
+  kms_key_arn                 = module.kms.key_arns["rds"]
+  secret_kms_key_arn          = module.kms.key_arns["rds"]
+  secret_recovery_window_days = var.environment == "prod" ? 30 : 7
+  log_kms_key_arn             = module.kms.key_arns["logs"]
+  log_retention_days          = var.log_retention_days
+}
+
+# ---------------------------------------------------------------------------------------------
+# Storage
+# ---------------------------------------------------------------------------------------------
+module "documents_bucket" {
+  source        = "../../modules/s3"
+  bucket_name   = "${local.name_prefix}-documents-${local.account_id}"
+  kms_key_arn   = module.kms.key_arns["s3"]
+  force_destroy = var.environment != "prod"
+
+  # Who read or wrote which claim document: S3 server access logs in the logs bucket.
+  access_log_bucket = module.logs_bucket.id
+}
+
+module "logs_bucket" {
+  source                = "../../modules/s3"
+  bucket_name           = "${local.name_prefix}-logs-${local.account_id}"
+  allow_alb_access_logs = true
+  allow_s3_access_logs  = true
+  expire_after_days     = var.access_log_retention_days
+  force_destroy         = true
+}
+
+# ---------------------------------------------------------------------------------------------
+# DNS and certificates
+# ---------------------------------------------------------------------------------------------
+module "route53" {
+  source      = "../../modules/route53"
+  domain_name = var.domain_name
+  create_zone = var.create_dns_zone
+
+  alias_records = {
+    customer = {
+      name            = var.domain_name
+      target_dns_name = module.cloudfront.domain_name
+      target_zone_id  = module.cloudfront.hosted_zone_id
+      ipv6            = true
+    }
+    staff = {
+      name            = local.staff_host
+      target_dns_name = module.cloudfront.domain_name
+      target_zone_id  = module.cloudfront.hosted_zone_id
+      ipv6            = true
+    }
+    origin = {
+      name            = local.origin_host
+      target_dns_name = module.alb.dns_name
+      target_zone_id  = module.alb.zone_id
+    }
+  }
+}
+
+module "acm_alb" {
+  source      = "../../modules/acm"
+  domain_name = local.origin_host
+  zone_id     = module.route53.zone_id
+}
+
+module "acm_cloudfront" {
+  source = "../../modules/acm"
+
+  providers = {
+    aws = aws.us_east_1
+  }
+
+  domain_name               = var.domain_name
+  subject_alternative_names = [local.staff_host]
+  zone_id                   = module.route53.zone_id
+}
+
+# ---------------------------------------------------------------------------------------------
+# Edge: ALB, WAF, CloudFront
+# ---------------------------------------------------------------------------------------------
+module "alb" {
+  source      = "../../modules/alb"
+  name_prefix = local.name_prefix
+
+  vpc_id               = module.vpc.vpc_id
+  public_subnet_ids    = module.vpc.public_subnet_ids
+  security_group_id    = module.security_groups.alb_security_group_id
+  certificate_arn      = module.acm_alb.certificate_arn
+  access_logs_bucket   = module.logs_bucket.id
+  origin_verify_secret = random_password.origin_verify.result
+  gateway_port         = var.gateway_port
+  health_check_port    = var.gateway_health_check_port
+  health_check_path    = var.gateway_health_check_path
+  deletion_protection  = var.environment == "prod"
+}
+
+module "waf" {
+  source = "../../modules/waf"
+
+  providers = {
+    aws = aws.us_east_1
+  }
+
+  name_prefix         = local.name_prefix
+  staff_host          = local.staff_host
+  staff_allowed_cidrs = var.staff_allowed_cidrs
+  rate_limit          = var.waf_rate_limit
+
+  # The logs KMS key lives in aws_region; WAF logs must be in us-east-1.
+  log_kms_key_arn = var.aws_region == "us-east-1" ? module.kms.key_arns["logs"] : null
+}
+
+module "cloudfront" {
+  source      = "../../modules/cloudfront"
+  name_prefix = local.name_prefix
+
+  aliases              = [var.domain_name, local.staff_host]
+  acm_certificate_arn  = module.acm_cloudfront.certificate_arn
+  web_acl_arn          = module.waf.web_acl_arn
+  origin_domain        = local.origin_host
+  origin_verify_secret = random_password.origin_verify.result
+  price_class          = var.cloudfront_price_class
+}
+
+# ---------------------------------------------------------------------------------------------
+# Monitoring
+# ---------------------------------------------------------------------------------------------
+module "monitoring" {
+  source      = "../../modules/monitoring"
+  name_prefix = local.name_prefix
+  environment = var.environment
+
+  kms_key_arn             = module.kms.key_arns["logs"]
+  alarm_email             = var.alarm_email
+  log_retention_days      = var.log_retention_days
+  alb_arn_suffix          = module.alb.arn_suffix
+  target_group_arn_suffix = module.alb.target_group_arn_suffix
+  db_instance_identifier  = module.rds.identifier
+
+  cache_replication_group_id = module.elasticache.replication_group_id
+  cache_num_nodes            = var.cache_num_nodes
+}

@@ -1,0 +1,15 @@
+# Checkov settings for Terraform CI (terraform-ci.yml) and local runs:
+#   pip install checkov==3.4.14 && checkov --config-file .checkov.yaml
+#
+# No checks are skipped here. Accepted findings are skipped next to the resource with
+#   #checkov:skip=<check id>:<reason>
+# so the reason is reviewed together with the code it applies to.
+directory:
+  - .
+framework:
+  - terraform
+skip-download: true
+download-external-modules: false
+compact: true
+quiet: true
+soft-fail: false

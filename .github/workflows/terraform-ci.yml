@@ -1,0 +1,249 @@
+# Terraform CI for the KSYS Life infrastructure.
+#
+#   pull request  -> static checks (fmt, validate, tflint, Checkov) -> plan dev + plan prod
+#                    (read-only role, plan in the job summary)
+#   push to main  -> static checks -> apply dev -> apply prod (waits for approval in the
+#                                                              "prod" GitHub environment)
+#
+# AWS access is GitHub OIDC only (roles from backend/state-bootstrap); no AWS keys are stored.
+# Cluster add-ons are not installed here: they live in the separate add-on repository.
+# Repository variables:
+#   TF_STATE_BUCKET_DEV, TF_STATE_BUCKET_PROD       state buckets
+#   TF_PLAN_ROLE_ARN_DEV, TF_PLAN_ROLE_ARN_PROD     ksys-terraform-plan-<env>
+#   TF_APPLY_ROLE_ARN_DEV, TF_APPLY_ROLE_ARN_PROD   ksys-terraform-apply-<env>
+#   AWS_REGION (optional, organization variable)    defaults to us-east-1
+name: Terraform CI
+
+on:
+  pull_request:
+    paths:
+      - "modules/**"
+      - "environments/**"
+      - ".tflint.hcl"
+      - ".github/workflows/terraform-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "modules/**"
+      - "environments/**"
+      - ".tflint.hcl"
+      - ".github/workflows/terraform-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terraform-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  # Pinned versions (latest stable on 2026-12-09); Dependabot proposes updates for the actions.
+  TF_VERSION: "1.17.3"
+  TFLINT_VERSION: "v0.66.0"
+  CHECKOV_VERSION: "3.4.14"
+  PYTHON_VERSION: "3.13"
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+jobs:
+  static:
+    name: Format, validate, lint and Checkov
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write # Checkov findings in the Security tab
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: terraform fmt
+        run: terraform fmt -check -recursive -diff
+
+      - name: terraform validate
+        run: |
+          for dir in environments/dev environments/prod backend/state-bootstrap; do
+            echo "::group::$dir"
+            terraform -chdir="$dir" init -backend=false
+            terraform -chdir="$dir" validate
+            echo "::endgroup::"
+          done
+
+      - uses: terraform-linters/setup-tflint@v6
+        with:
+          tflint_version: ${{ env.TFLINT_VERSION }}
+
+      - name: tflint
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # avoids rate limits when downloading the AWS ruleset
+        run: |
+          tflint --init --config "$GITHUB_WORKSPACE/.tflint.hcl"
+          tflint --recursive --config "$GITHUB_WORKSPACE/.tflint.hcl" --minimum-failure-severity=warning
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }} # newest Python that Checkov supports
+
+      - name: Install Checkov
+        run: pip install "checkov==${CHECKOV_VERSION}"
+
+      # Fails on any failed check. Accepted findings are skipped next to the resource with
+      # #checkov:skip=<id>:<reason>, so every exception is reviewed with the code.
+      - name: Checkov
+        run: checkov --config-file .checkov.yaml --output cli --output sarif --output-file-path console,checkov.sarif
+
+      - name: Upload Checkov findings to the Security tab
+        if: always() && hashFiles('checkov.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        continue-on-error: true # private repositories without code scanning cannot accept SARIF
+        with:
+          sarif_file: checkov.sarif
+          category: checkov
+
+  plan:
+    name: Plan ${{ matrix.environment }}
+    needs: static
+    # Fork pull requests get no OIDC token, so they cannot plan.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - environment: dev
+            suffix: DEV
+          - environment: prod
+            suffix: PROD
+    env:
+      ENVIRONMENT: ${{ matrix.environment }}
+      ROLE_ARN: ${{ vars[format('TF_PLAN_ROLE_ARN_{0}', matrix.suffix)] }}
+      STATE_BUCKET: ${{ vars[format('TF_STATE_BUCKET_{0}', matrix.suffix)] }}
+    steps:
+      - name: Check repository variables
+        env:
+          SUFFIX: ${{ matrix.suffix }}
+        run: |
+          if [ -z "$ROLE_ARN" ] || [ -z "$STATE_BUCKET" ]; then
+            echo "::error title=Missing variables::Set TF_PLAN_ROLE_ARN_${SUFFIX} and TF_STATE_BUCKET_${SUFFIX} (Settings > Secrets and variables > Actions > Variables)"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ env.ROLE_ARN }}
+          role-session-name: tf-plan-${{ matrix.environment }}-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: terraform init
+        run: terraform -chdir="environments/$ENVIRONMENT" init -backend-config=backend.hcl -backend-config="bucket=$STATE_BUCKET"
+
+      - name: terraform plan
+        run: |
+          set -o pipefail
+          # -lock=false: the plan role is read-only and must not write the lock file.
+          terraform -chdir="environments/$ENVIRONMENT" plan -lock=false -no-color -out=tfplan
+          terraform -chdir="environments/$ENVIRONMENT" show -no-color tfplan > plan.txt
+          {
+            echo "### Terraform plan: ${ENVIRONMENT}"
+            echo '<details><summary>Show plan</summary>'
+            echo
+            echo '```'
+            head -c 60000 plan.txt
+            echo '```'
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  apply-dev:
+    name: Apply dev
+    needs: static
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: dev
+    concurrency:
+      group: terraform-apply-dev
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ENVIRONMENT: dev
+      STATE_BUCKET: ${{ vars.TF_STATE_BUCKET_DEV }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.TF_APPLY_ROLE_ARN_DEV }}
+          role-session-name: tf-apply-dev-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: terraform init
+        run: terraform -chdir="environments/$ENVIRONMENT" init -backend-config=backend.hcl -backend-config="bucket=$STATE_BUCKET"
+
+      - name: terraform plan
+        run: terraform -chdir="environments/$ENVIRONMENT" plan -no-color -out=tfplan
+
+      - name: terraform apply
+        run: terraform -chdir="environments/$ENVIRONMENT" apply -no-color tfplan
+
+  apply-prod:
+    name: Apply prod
+    needs: apply-dev
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    # Add required reviewers to the "prod" environment: the job waits for approval here.
+    environment: prod
+    concurrency:
+      group: terraform-apply-prod
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ENVIRONMENT: prod
+      STATE_BUCKET: ${{ vars.TF_STATE_BUCKET_PROD }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.TF_APPLY_ROLE_ARN_PROD }}
+          role-session-name: tf-apply-prod-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: terraform init
+        run: terraform -chdir="environments/$ENVIRONMENT" init -backend-config=backend.hcl -backend-config="bucket=$STATE_BUCKET"
+
+      - name: terraform plan
+        run: terraform -chdir="environments/$ENVIRONMENT" plan -no-color -out=tfplan
+
+      - name: terraform apply
+        run: terraform -chdir="environments/$ENVIRONMENT" apply -no-color tfplan

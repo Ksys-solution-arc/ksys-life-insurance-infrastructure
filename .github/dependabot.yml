@@ -1,0 +1,28 @@
+# Keeps versions current: weekly pull requests for GitHub Actions and Terraform providers.
+# Each PR runs Terraform CI (fmt, validate, tflint, Checkov, plan) before anyone merges it.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Kolkata
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: terraform
+    directories:
+      - /environments/dev
+      - /environments/prod
+      - /backend/state-bootstrap
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Kolkata
+    groups:
+      providers:
+        patterns: ["*"]
