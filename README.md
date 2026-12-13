@@ -96,6 +96,8 @@ ksys-life-insurance-infrastructure/
 │   └── state-bootstrap/     a state bucket + plan/apply roles per environment, GitHub OIDC
 ├── .github/workflows/
 │   └── terraform-ci.yml     fmt, validate, tflint, Checkov, plan on PR, apply shared, dev, prod
+├── scripts/
+│   └── update-kubectl-ip.sh update the kubectl access IP through a pull request
 └── README.md
 ```
 
@@ -231,6 +233,25 @@ It is set outside Terraform so the value never reaches Terraform state.
 | Add-on service accounts | `kube-system/aws-load-balancer-controller`, `external-dns/external-dns`, `external-secrets/external-secrets`, `kube-system/cluster-autoscaler` (Pod Identity roles already exist) |
 | Secrets in pods | via External Secrets (add-on repository) reading `ksys-<env>/...`; its role cannot read the RDS master secret |
 | Health check | the ALB checks each Kong pod on `GET /status/ready` (port 8100); it turns healthy once the pod has its configuration from Konnect |
+
+## kubectl access from a changing IP
+
+The EKS API accepts kubectl only from the addresses in `eks_public_access_cidrs`
+(`environments/dev/terraform.tfvars`). Home internet IPs change often; when kubectl times out
+(`dial tcp ...:443: i/o timeout`), update the address through the normal pull request flow:
+
+```bash
+./scripts/update-kubectl-ip.sh
+```
+
+The script compares your public IP with the cluster, and only if they differ: creates a branch,
+changes that one line, opens the pull request, waits for the required checks, refuses to go on
+unless Plan dev is `0 to add, 1 to change, 0 to destroy`, then merges (as the code owner, with
+the bypass) or requests the code owner's review (as a developer), and waits for the apply.
+From another clone: `REPO_DIR=/path/to/clone ./scripts/update-kubectl-ip.sh`.
+
+The lasting fix is to reach the private endpoint through AWS Systems Manager and turn the public
+endpoint off; the IP list then disappears.
 
 ## Adding prod
 
