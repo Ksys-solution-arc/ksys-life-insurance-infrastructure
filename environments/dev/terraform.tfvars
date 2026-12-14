@@ -15,7 +15,7 @@ single_nat_gateway = true
 kubernetes_version = "1.37"
 
 # Replace with your office / VPN public IP(s). 203.0.113.0/24 is a documentation range.
-eks_public_access_cidrs = ["223.237.162.228/32"]
+eks_public_access_cidrs = ["106.216.0.0/16"]
 
 # Replace with the role you use for AWS console/CLI access (for example the AWS SSO admin role).
 cluster_admin_arns = ["arn:aws:iam::214920156606:user/Sudhan-ksys"]
@@ -45,4 +45,4 @@ waf_rate_limit      = 2000
 log_retention_days  = 30
 alarm_email         = ""
 # Rebuilt on 2026-12-13
-# test by sudhamidhran
+# Approval flow test by sudhamidhran (updated after review)
