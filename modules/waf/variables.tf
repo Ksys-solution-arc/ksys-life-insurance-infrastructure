@@ -8,6 +8,11 @@ variable "staff_host" {
   type        = string
 }
 
+variable "auth_host" {
+  description = "Keycloak sign-in host name, such as auth.ksyslife.example.com; its staff realm gets the same IP allow-list as the staff portal"
+  type        = string
+}
+
 variable "staff_allowed_cidrs" {
   description = "Office / VPN CIDRs allowed to open the staff portal; empty allows everyone"
   type        = list(string)
