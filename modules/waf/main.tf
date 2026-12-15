@@ -1,5 +1,5 @@
 # WAF web ACL for CloudFront (scope CLOUDFRONT, so the caller passes the us-east-1 provider).
-#   1  staff portal IP allow-list (only when staff_allowed_cidrs is set)
+#   1  staff portal + staff sign-in IP allow-list (only when staff_allowed_cidrs is set)
 #   10 AWS IP reputation list
 #   20 AWS common rule set (body size rule counted, not blocked: claim forms can be large)
 #   30 AWS known bad inputs
@@ -57,22 +57,66 @@ resource "aws_wafv2_web_acl" "this" {
         block {}
       }
 
+      # Blocked from outside the allow-list: the staff portal, and the staff realm's sign-in
+      # pages on the Keycloak host (auth.<domain>/realms/ksys-staff/...)
       statement {
         and_statement {
           statement {
-            byte_match_statement {
-              search_string         = var.staff_host
-              positional_constraint = "EXACTLY"
+            or_statement {
+              statement {
+                byte_match_statement {
+                  search_string         = var.staff_host
+                  positional_constraint = "EXACTLY"
 
-              field_to_match {
-                single_header {
-                  name = "host"
+                  field_to_match {
+                    single_header {
+                      name = "host"
+                    }
+                  }
+
+                  text_transformation {
+                    priority = 0
+                    type     = "LOWERCASE"
+                  }
                 }
               }
 
-              text_transformation {
-                priority = 0
-                type     = "LOWERCASE"
+              statement {
+                and_statement {
+                  statement {
+                    byte_match_statement {
+                      search_string         = var.auth_host
+                      positional_constraint = "EXACTLY"
+
+                      field_to_match {
+                        single_header {
+                          name = "host"
+                        }
+                      }
+
+                      text_transformation {
+                        priority = 0
+                        type     = "LOWERCASE"
+                      }
+                    }
+                  }
+
+                  statement {
+                    byte_match_statement {
+                      search_string         = "/realms/ksys-staff/"
+                      positional_constraint = "STARTS_WITH"
+
+                      field_to_match {
+                        uri_path {}
+                      }
+
+                      text_transformation {
+                        priority = 0
+                        type     = "LOWERCASE"
+                      }
+                    }
+                  }
+                }
               }
             }
           }

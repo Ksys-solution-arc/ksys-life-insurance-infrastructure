@@ -3,6 +3,7 @@ output "portals" {
   value = {
     customer = "https://${var.domain_name}"
     staff    = "https://${local.staff_host}"
+    sign_in  = "https://${local.auth_host}"
     api      = "https://${var.domain_name}/api/"
   }
 }

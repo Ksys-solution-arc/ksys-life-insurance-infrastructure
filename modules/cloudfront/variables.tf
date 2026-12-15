@@ -4,7 +4,7 @@ variable "name_prefix" {
 }
 
 variable "aliases" {
-  description = "Host names served: the customer domain and staff.<domain>"
+  description = "Host names served: the customer domain, staff.<domain> and auth.<domain> (Keycloak)"
   type        = list(string)
 }
 

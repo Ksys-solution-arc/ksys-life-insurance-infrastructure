@@ -1,6 +1,7 @@
 # Public hosted zone (created, or an existing one looked up) and alias records:
 #   <domain>          -> CloudFront (customer portal)
 #   staff.<domain>    -> CloudFront (staff portal)
+#   auth.<domain>     -> CloudFront (Keycloak sign-in pages)
 #   origin.<domain>   -> ALB (only CloudFront uses this name; the ALB rejects direct requests)
 
 terraform {

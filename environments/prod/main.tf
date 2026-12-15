@@ -18,6 +18,7 @@ locals {
   account_id   = data.aws_caller_identity.current.account_id
   region       = data.aws_region.current.region
   staff_host   = "staff.${var.domain_name}"
+  auth_host    = "auth.${var.domain_name}" # Keycloak sign-in pages (keycloak repository)
   origin_host  = "origin.${var.domain_name}"
 }
 
@@ -114,6 +115,13 @@ module "eks" {
       service_account = "ksys-db-migrate"
       role_arn        = module.iam.db_migrate_role_arn
     }
+    # Keycloak's database setup Job (keycloak repository): same role, it only needs the RDS
+    # master secret to create the keycloak database and login
+    keycloak_db_init = {
+      namespace       = "keycloak"
+      service_account = "keycloak-db-init"
+      role_arn        = module.iam.db_migrate_role_arn
+    }
     # Cluster add-ons (installed from the add-on repository); its Helm values must use these
     # namespaces and service account names.
     aws_load_balancer_controller = {
@@ -174,6 +182,25 @@ resource "aws_secretsmanager_secret" "app_db_password" {
   #checkov:skip=CKV2_AWS_57:Shared by six service logins; rotate by hand (see README) until a rotation Lambda exists
   name                    = "${local.name_prefix}/app/db-password"
   description             = "Password of the six KSYS service database logins (letters and digits only)"
+  kms_key_id              = module.kms.key_arns["rds"]
+  recovery_window_in_days = var.environment == "prod" ? 30 : 7
+}
+
+# Keycloak (keycloak repository). Created empty, values set once outside Terraform (keycloak
+# README > Passwords) so they never land in state. External Secrets copies them into namespace
+# keycloak (its role reads ${local.name_prefix}/*); the app pods cannot read them.
+resource "aws_secretsmanager_secret" "keycloak_db_password" {
+  #checkov:skip=CKV2_AWS_57:Rotate by hand (put a new value, then re-sync the keycloak Application) until a rotation Lambda exists
+  name                    = "${local.name_prefix}/keycloak/db-password"
+  description             = "Password of Keycloak's database login (letters and digits only)"
+  kms_key_id              = module.kms.key_arns["rds"]
+  recovery_window_in_days = var.environment == "prod" ? 30 : 7
+}
+
+resource "aws_secretsmanager_secret" "keycloak_admin" {
+  #checkov:skip=CKV2_AWS_57:Used only at Keycloak's first start (bootstrap administrator); not rotated
+  name                    = "${local.name_prefix}/keycloak/admin"
+  description             = "Keycloak bootstrap administrator and configuration service account (JSON)"
   kms_key_id              = module.kms.key_arns["rds"]
   recovery_window_in_days = var.environment == "prod" ? 30 : 7
 }
@@ -240,6 +267,12 @@ module "route53" {
       target_zone_id  = module.cloudfront.hosted_zone_id
       ipv6            = true
     }
+    auth = {
+      name            = local.auth_host
+      target_dns_name = module.cloudfront.domain_name
+      target_zone_id  = module.cloudfront.hosted_zone_id
+      ipv6            = true
+    }
     origin = {
       name            = local.origin_host
       target_dns_name = module.alb.dns_name
@@ -262,7 +295,7 @@ module "acm_cloudfront" {
   }
 
   domain_name               = var.domain_name
-  subject_alternative_names = [local.staff_host]
+  subject_alternative_names = [local.staff_host, local.auth_host]
   zone_id                   = module.route53.zone_id
 }
 
@@ -294,6 +327,7 @@ module "waf" {
 
   name_prefix         = local.name_prefix
   staff_host          = local.staff_host
+  auth_host           = local.auth_host
   staff_allowed_cidrs = var.staff_allowed_cidrs
   rate_limit          = var.waf_rate_limit
 
@@ -305,7 +339,7 @@ module "cloudfront" {
   source      = "../../modules/cloudfront"
   name_prefix = local.name_prefix
 
-  aliases              = [var.domain_name, local.staff_host]
+  aliases              = [var.domain_name, local.staff_host, local.auth_host]
   acm_certificate_arn  = module.acm_cloudfront.certificate_arn
   web_acl_arn          = module.waf.web_acl_arn
   origin_domain        = local.origin_host
