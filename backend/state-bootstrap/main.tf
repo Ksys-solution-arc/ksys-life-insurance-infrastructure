@@ -193,11 +193,16 @@ data "aws_iam_policy_document" "plan_state" {
 
   # ReadOnlyAccess can read objects and secrets. A pull request can change the workflow, so the
   # plan role must not be able to read claims documents, database secrets or parameters.
+  # Exception: the partner CA bucket, which holds only the public CA certificate that Terraform
+  # uploads (aws_s3_object.partner_ca_bundle) and must read back during plan.
   statement {
-    sid           = "DenyReadingObjectsOutsideState"
-    effect        = "Deny"
-    actions       = ["s3:GetObject", "s3:GetObjectVersion"]
-    not_resources = ["${aws_s3_bucket.state[each.key].arn}/*"]
+    sid     = "DenyReadingObjectsOutsideState"
+    effect  = "Deny"
+    actions = ["s3:GetObject", "s3:GetObjectVersion"]
+    not_resources = [
+      "${aws_s3_bucket.state[each.key].arn}/*",
+      "arn:${local.partition}:s3:::${var.name_prefix}-${each.key}-partner-ca-${local.account_id}/*",
+    ]
   }
 
   statement {
