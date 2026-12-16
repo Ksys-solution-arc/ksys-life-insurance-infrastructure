@@ -383,7 +383,7 @@ resource "aws_s3_object" "partner_ca_bundle" {
   bucket       = module.partner_ca_bucket[0].id
   key          = "ca-bundle.pem"
   source       = "${path.module}/partner-ca/ca-bundle.pem"
-  etag         = filemd5("${path.module}/partner-ca/ca-bundle.pem")
+  etag         = try(filemd5("${path.module}/partner-ca/ca-bundle.pem"), null)
   content_type = "application/x-pem-file"
 }
 
