@@ -14,3 +14,8 @@ override.tf.json
 terraform.rc
 # Commit .terraform.lock.hcl after the first terraform init in each environment.
 checkov.sarif
+# Private keys and partner credentials never go to Git (scripts/partner-pki.sh keeps them in ~/secure)
+*.key
+*.p12
+*.pfx
+*.csr

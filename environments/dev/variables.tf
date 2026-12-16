@@ -196,3 +196,9 @@ variable "alarm_email" {
   type        = string
   default     = ""
 }
+
+variable "enable_partner_access" {
+  description = "Create the partner API (partners.<domain>, client certificates). Needs partner-ca/ca-bundle.pem first (scripts/partner-pki.sh init-ca)"
+  type        = bool
+  default     = false
+}
