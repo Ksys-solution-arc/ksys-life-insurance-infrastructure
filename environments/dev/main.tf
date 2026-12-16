@@ -385,9 +385,13 @@ resource "aws_s3_object" "partner_ca_bundle" {
   source       = "${path.module}/partner-ca/ca-bundle.pem"
   etag         = try(filemd5("${path.module}/partner-ca/ca-bundle.pem"), null)
   content_type = "application/x-pem-file"
+
+  # Upload only after the bucket's versioning is on (else the object gets version "null")
+  depends_on = [module.partner_ca_bucket]
 }
 
-# Every CA in ca-bundle.pem is trusted. A new bundle (new S3 object version) updates it.
+# Every CA in ca-bundle.pem is trusted. CloudFront reads the bundle once, when the trust store
+# is created (current object version); after a CA change, replace the trust store (runbook).
 resource "aws_cloudfront_trust_store" "partners" {
   count = var.enable_partner_access ? 1 : 0
 
@@ -395,10 +399,9 @@ resource "aws_cloudfront_trust_store" "partners" {
 
   ca_certificates_bundle_source {
     ca_certificates_bundle_s3_location {
-      bucket  = module.partner_ca_bucket[0].id
-      key     = aws_s3_object.partner_ca_bundle[0].key
-      region  = local.region
-      version = aws_s3_object.partner_ca_bundle[0].version_id
+      bucket = module.partner_ca_bucket[0].id
+      key    = aws_s3_object.partner_ca_bundle[0].key
+      region = local.region
     }
   }
 }
