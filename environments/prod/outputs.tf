@@ -89,3 +89,12 @@ output "kong_target_group_name" {
   description = "ALB target group the Kong pods are registered in (TargetGroupBinding in the platform-addon repo)"
   value       = module.alb.target_group_name
 }
+
+output "partner_api" {
+  description = "Partner API address and its CloudFront distribution (null while enable_partner_access is off)"
+  value = var.enable_partner_access ? {
+    url             = "https://${local.partner_host}/partner/v1/"
+    distribution_id = module.cloudfront_partners[0].distribution_id
+    trust_store_id  = aws_cloudfront_trust_store.partners[0].id
+  } : null
+}

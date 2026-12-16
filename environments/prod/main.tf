@@ -19,6 +19,7 @@ locals {
   region       = data.aws_region.current.region
   staff_host   = "staff.${var.domain_name}"
   auth_host    = "auth.${var.domain_name}" # Keycloak sign-in pages (keycloak repository)
+  partner_host = "partners.${var.domain_name}"
   origin_host  = "origin.${var.domain_name}"
 }
 
@@ -205,6 +206,14 @@ resource "aws_secretsmanager_secret" "keycloak_admin" {
   recovery_window_in_days = var.environment == "prod" ? 30 : 7
 }
 
+resource "aws_secretsmanager_secret" "keycloak_partner_clients" {
+  #checkov:skip=CKV2_AWS_57:Rotate by hand (new value, re-sync keycloak, tell the partner) until a rotation Lambda exists
+  name                    = "${local.name_prefix}/keycloak/partner-clients"
+  description             = "Client secrets of the partners in Keycloak realm ksys-partners (JSON, PARTNER_<NAME>_SECRET)"
+  kms_key_id              = module.kms.key_arns["rds"]
+  recovery_window_in_days = var.environment == "prod" ? 30 : 7
+}
+
 # ---------------------------------------------------------------------------------------------
 # Kong rate-limiting cache: Konnect hybrid data planes share counters here ("redis" policy)
 # ---------------------------------------------------------------------------------------------
@@ -345,6 +354,95 @@ module "cloudfront" {
   origin_domain        = local.origin_host
   origin_verify_secret = random_password.origin_verify.result
   price_class          = var.cloudfront_price_class
+}
+
+# ---------------------------------------------------------------------------------------------
+# Partner API: https://partners.<domain> on its own CloudFront distribution with viewer mTLS
+#   partner (client certificate) -> CloudFront: certificate signed by the partner CA? not expired?
+#     (no certificate or another CA: the TLS handshake fails, nothing reaches the ALB)
+#   -> same WAF, ALB and Kong as the portals; Kong maps the certificate fingerprint to a partner
+#      and checks its API key or OAuth2 token (platform-addon repository, konnect/)
+# The portals' distribution has no mTLS, so browsers never need a certificate.
+#
+# Off until enable_partner_access = true. The CA certificate (public, no key) is committed as
+# partner-ca/ca-bundle.pem by scripts/partner-pki.sh; the CA private key never leaves the
+# administrator's ~/secure folder.
+# ---------------------------------------------------------------------------------------------
+module "partner_ca_bucket" {
+  count  = var.enable_partner_access ? 1 : 0
+  source = "../../modules/s3"
+
+  bucket_name   = "${local.name_prefix}-partner-ca-${local.account_id}"
+  force_destroy = var.environment != "prod"
+}
+
+resource "aws_s3_object" "partner_ca_bundle" {
+  #checkov:skip=CKV_AWS_186:Public CA certificate (no secret); the bucket encrypts with SSE-S3
+  count = var.enable_partner_access ? 1 : 0
+
+  bucket       = module.partner_ca_bucket[0].id
+  key          = "ca-bundle.pem"
+  source       = "${path.module}/partner-ca/ca-bundle.pem"
+  etag         = filemd5("${path.module}/partner-ca/ca-bundle.pem")
+  content_type = "application/x-pem-file"
+}
+
+# Every CA in ca-bundle.pem is trusted. A new bundle (new S3 object version) updates it.
+resource "aws_cloudfront_trust_store" "partners" {
+  count = var.enable_partner_access ? 1 : 0
+
+  name = "${local.name_prefix}-partner-ca"
+
+  ca_certificates_bundle_source {
+    ca_certificates_bundle_s3_location {
+      bucket  = module.partner_ca_bucket[0].id
+      key     = aws_s3_object.partner_ca_bundle[0].key
+      region  = local.region
+      version = aws_s3_object.partner_ca_bundle[0].version_id
+    }
+  }
+}
+
+# Own certificate, so the portals' certificate is not replaced
+module "acm_partners" {
+  count  = var.enable_partner_access ? 1 : 0
+  source = "../../modules/acm"
+
+  providers = {
+    aws = aws.us_east_1
+  }
+
+  domain_name = local.partner_host
+  zone_id     = module.route53.zone_id
+}
+
+module "cloudfront_partners" {
+  count       = var.enable_partner_access ? 1 : 0
+  source      = "../../modules/cloudfront"
+  name_prefix = "${local.name_prefix}-partners"
+
+  aliases              = [local.partner_host]
+  acm_certificate_arn  = module.acm_partners[0].certificate_arn
+  web_acl_arn          = module.waf.web_acl_arn
+  origin_domain        = local.origin_host
+  origin_verify_secret = random_password.origin_verify.result
+  price_class          = var.cloudfront_price_class
+  viewer_function      = "partner-viewer"
+  mtls_trust_store_id  = aws_cloudfront_trust_store.partners[0].id
+}
+
+resource "aws_route53_record" "partners" {
+  for_each = var.enable_partner_access ? toset(["A", "AAAA"]) : toset([])
+
+  zone_id = module.route53.zone_id
+  name    = local.partner_host
+  type    = each.key
+
+  alias {
+    name                   = module.cloudfront_partners[0].domain_name
+    zone_id                = module.cloudfront_partners[0].hosted_zone_id
+    evaluate_target_health = false
+  }
 }
 
 # ---------------------------------------------------------------------------------------------

@@ -4,7 +4,7 @@ variable "name_prefix" {
 }
 
 variable "aliases" {
-  description = "Host names served: the customer domain, staff.<domain> and auth.<domain> (Keycloak)"
+  description = "Host names served: the customer domain, staff.<domain> and auth.<domain> (Keycloak); or partners.<domain> for the partner distribution"
   type        = list(string)
 }
 
@@ -33,4 +33,21 @@ variable "price_class" {
   description = "PriceClass_200 includes India; PriceClass_All adds South America and Oceania"
   type        = string
   default     = "PriceClass_200"
+}
+
+variable "viewer_function" {
+  description = "Viewer-request function file (without .js): viewer-host (portals) or partner-viewer (partner API)"
+  type        = string
+  default     = "viewer-host"
+
+  validation {
+    condition     = contains(["viewer-host", "partner-viewer"], var.viewer_function)
+    error_message = "viewer_function must be viewer-host or partner-viewer."
+  }
+}
+
+variable "mtls_trust_store_id" {
+  description = "CloudFront trust store of the partner CA. Set only for the partner distribution: viewers must present a client certificate it trusts"
+  type        = string
+  default     = null
 }

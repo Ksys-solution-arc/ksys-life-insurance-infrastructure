@@ -46,3 +46,7 @@ log_retention_days  = 30
 alarm_email         = ""
 # Rebuilt on 2026-12-13
 # Approval flow test by sudhamidhran (updated after review)
+
+# ---- Partner API (partners.<domain>, client certificates) --------------------------------------
+# Needs environments/dev/partner-ca/ca-bundle.pem (scripts/partner-pki.sh init-ca dev)
+enable_partner_access = true
