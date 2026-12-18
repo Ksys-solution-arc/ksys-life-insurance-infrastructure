@@ -145,6 +145,17 @@ module "eks" {
       service_account = "cluster-autoscaler"
       role_arn        = module.iam.cluster_autoscaler_role_arn
     }
+    # Observability (addons/observability, kube-prometheus-stack): traces to and from AWS X-Ray
+    otel_collector = {
+      namespace       = "observability"
+      service_account = "otel-collector"
+      role_arn        = module.iam.otel_collector_role_arn
+    }
+    grafana = {
+      namespace       = "monitoring"
+      service_account = "grafana"
+      role_arn        = module.iam.grafana_role_arn
+    }
   }
 }
 
