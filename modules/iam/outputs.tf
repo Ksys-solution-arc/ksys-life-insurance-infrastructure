@@ -52,3 +52,13 @@ output "cluster_autoscaler_role_arn" {
   description = "Cluster Autoscaler role (Pod Identity)"
   value       = aws_iam_role.cluster_autoscaler.arn
 }
+
+output "otel_collector_role_arn" {
+  description = "OpenTelemetry Collector role (Pod Identity): write traces to AWS X-Ray"
+  value       = aws_iam_role.otel_collector.arn
+}
+
+output "grafana_role_arn" {
+  description = "Grafana role (Pod Identity): read AWS X-Ray traces"
+  value       = aws_iam_role.grafana.arn
+}

@@ -428,3 +428,34 @@ resource "aws_iam_role_policy" "cluster_autoscaler" {
   role   = aws_iam_role.cluster_autoscaler.id
   policy = data.aws_iam_policy_document.cluster_autoscaler.json
 }
+
+# ---------------------------------------------------------------------------------------------
+# 13. OpenTelemetry Collector (Pod Identity: observability/otel-collector) - write traces to X-Ray
+#     Set up in the add-on repository (addons/observability). X-Ray write calls take no resource
+#     ARN, so the AWS managed write-only policy is the narrowest option.
+# ---------------------------------------------------------------------------------------------
+resource "aws_iam_role" "otel_collector" {
+  name               = "${var.name_prefix}-otel-collector"
+  description        = "OpenTelemetry Collector (observability/otel-collector): send traces to AWS X-Ray"
+  assume_role_policy = data.aws_iam_policy_document.pod_identity_trust.json
+}
+
+resource "aws_iam_role_policy_attachment" "otel_collector_xray_write" {
+  role       = aws_iam_role.otel_collector.name
+  policy_arn = "${local.aws_policy}/AWSXRayDaemonWriteAccess"
+}
+
+# ---------------------------------------------------------------------------------------------
+# 14. Grafana (Pod Identity: monitoring/grafana) - read traces from X-Ray, nothing else
+#     kube-prometheus-stack in the add-on repository fixes the service account name to grafana.
+# ---------------------------------------------------------------------------------------------
+resource "aws_iam_role" "grafana" {
+  name               = "${var.name_prefix}-grafana"
+  description        = "Grafana (monitoring/grafana): read AWS X-Ray traces"
+  assume_role_policy = data.aws_iam_policy_document.pod_identity_trust.json
+}
+
+resource "aws_iam_role_policy_attachment" "grafana_xray_read" {
+  role       = aws_iam_role.grafana.name
+  policy_arn = "${local.aws_policy}/AWSXrayReadOnlyAccess"
+}
