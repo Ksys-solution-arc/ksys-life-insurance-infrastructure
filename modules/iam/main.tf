@@ -446,16 +446,47 @@ resource "aws_iam_role_policy_attachment" "otel_collector_xray_write" {
 }
 
 # ---------------------------------------------------------------------------------------------
-# 14. Grafana (Pod Identity: monitoring/grafana) - read traces from X-Ray, nothing else
+# 14. Grafana (Pod Identity: monitoring/grafana) - read X-Ray traces and CloudWatch metrics
 #     kube-prometheus-stack in the add-on repository fixes the service account name to grafana.
 # ---------------------------------------------------------------------------------------------
 resource "aws_iam_role" "grafana" {
   name               = "${var.name_prefix}-grafana"
-  description        = "Grafana (monitoring/grafana): read AWS X-Ray traces"
+  description        = "Grafana (monitoring/grafana): read X-Ray traces and CloudWatch metrics"
   assume_role_policy = data.aws_iam_policy_document.pod_identity_trust.json
 }
 
 resource "aws_iam_role_policy_attachment" "grafana_xray_read" {
   role       = aws_iam_role.grafana.name
   policy_arn = "${local.aws_policy}/AWSXrayReadOnlyAccess"
+}
+
+# CloudWatch metrics only (RDS, ElastiCache, ALB, CloudFront, WAF, NAT ...).
+# No CloudWatch Logs read: logs can hold request data, so Grafana does not get them.
+# The AWS managed CloudWatchReadOnlyAccess is not used because it includes logs.
+data "aws_iam_policy_document" "grafana_cloudwatch_read" {
+  statement {
+    sid = "ReadMetrics"
+
+    # Only actions with no resource-level scoping, so "*" is the only possible resource.
+    # Alarm and Contributor Insights reads are left out: the dashboards only graph metrics.
+    actions = [
+      "cloudwatch:ListMetrics",
+      "cloudwatch:GetMetricData",
+      "cloudwatch:DescribeAlarmsForMetric",
+    ]
+
+    resources = ["*"]
+  }
+
+  statement {
+    sid       = "ResolveNamesAndTags"
+    actions   = ["ec2:DescribeTags", "ec2:DescribeInstances", "ec2:DescribeRegions", "tag:GetResources"]
+    resources = ["*"]
+  }
+}
+
+resource "aws_iam_role_policy" "grafana_cloudwatch_read" {
+  name   = "cloudwatch-metrics-read"
+  role   = aws_iam_role.grafana.id
+  policy = data.aws_iam_policy_document.grafana_cloudwatch_read.json
 }
