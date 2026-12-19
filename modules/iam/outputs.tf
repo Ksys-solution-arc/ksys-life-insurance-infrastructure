@@ -62,3 +62,8 @@ output "grafana_role_arn" {
   description = "Grafana role (Pod Identity): read AWS X-Ray traces"
   value       = aws_iam_role.grafana.arn
 }
+
+output "fluent_bit_role_arn" {
+  description = "Fluent Bit (Pod Identity: observability/fluent-bit)"
+  value       = aws_iam_role.fluent_bit.arn
+}

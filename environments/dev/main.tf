@@ -62,6 +62,20 @@ module "iam" {
 
   cluster_name     = local.cluster_name
   route53_zone_arn = module.route53.zone_arn
+
+  # Logs: names, not module outputs, so this module doesn't wait for the others
+  application_log_group_name = "/ksys/${var.environment}/application"
+
+  # Grafana may read only these: container logs (Fluent Bit), EKS control plane, RDS postgresql
+  # and upgrade logs, Valkey slow log, WAF (request details of blocked calls), VPC flow logs.
+  grafana_log_group_names = [
+    "/ksys/${var.environment}/application",
+    "/aws/eks/${local.cluster_name}/cluster",
+    "/aws/rds/instance/${local.name_prefix}-postgres/*",
+    "/aws/elasticache/${local.name_prefix}-valkey/slow-log",
+    "aws-waf-logs-${local.name_prefix}",
+    "/aws/vpc/${local.name_prefix}-flow-logs",
+  ]
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -155,6 +169,12 @@ module "eks" {
       namespace       = "monitoring"
       service_account = "grafana"
       role_arn        = module.iam.grafana_role_arn
+    }
+    # Logs (addons/observability/fluent-bit): container logs to CloudWatch Logs
+    fluent_bit = {
+      namespace       = "observability"
+      service_account = "fluent-bit"
+      role_arn        = module.iam.fluent_bit_role_arn
     }
   }
 }

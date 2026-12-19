@@ -37,6 +37,7 @@ locals {
   region        = data.aws_region.current.region
   aws_policy    = "arn:${local.partition}:iam::aws:policy"
   flow_log_name = "/aws/vpc/${var.name_prefix}-flow-logs"
+  log_group_arn = "arn:${local.partition}:logs:${local.region}:${local.account_id}:log-group"
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -446,12 +447,13 @@ resource "aws_iam_role_policy_attachment" "otel_collector_xray_write" {
 }
 
 # ---------------------------------------------------------------------------------------------
-# 14. Grafana (Pod Identity: monitoring/grafana) - read X-Ray traces and CloudWatch metrics
+# 14. Grafana (Pod Identity: monitoring/grafana) - read X-Ray traces, CloudWatch metrics and
+#     only the log groups in var.grafana_log_group_names
 #     kube-prometheus-stack in the add-on repository fixes the service account name to grafana.
 # ---------------------------------------------------------------------------------------------
 resource "aws_iam_role" "grafana" {
   name               = "${var.name_prefix}-grafana"
-  description        = "Grafana (monitoring/grafana): read X-Ray traces and CloudWatch metrics"
+  description        = "Grafana (monitoring/grafana): read X-Ray traces, CloudWatch metrics, listed log groups"
   assume_role_policy = data.aws_iam_policy_document.pod_identity_trust.json
 }
 
@@ -489,4 +491,73 @@ resource "aws_iam_role_policy" "grafana_cloudwatch_read" {
   name   = "cloudwatch-metrics-read"
   role   = aws_iam_role.grafana.id
   policy = data.aws_iam_policy_document.grafana_cloudwatch_read.json
+}
+
+# Logs: list the log group names (the data source's picker) and query only the listed groups.
+# No other log group can be read, even by name.
+data "aws_iam_policy_document" "grafana_logs_read" {
+  statement {
+    sid       = "ListLogGroupNames"
+    actions   = ["logs:DescribeLogGroups"]
+    resources = ["*"] # DescribeLogGroups has no resource type; it shows names only
+  }
+
+  statement {
+    sid = "QueryListedLogGroups"
+
+    actions = [
+      "logs:DescribeLogStreams",
+      "logs:GetLogGroupFields",
+      "logs:GetLogEvents",
+      "logs:FilterLogEvents",
+      "logs:StartQuery",
+      "logs:GetQueryResults",
+    ]
+
+    resources = flatten([for name in var.grafana_log_group_names : [
+      "${local.log_group_arn}:${name}",
+      "${local.log_group_arn}:${name}:*",
+    ]])
+  }
+
+  statement {
+    sid       = "StopOwnQueries"
+    actions   = ["logs:StopQuery"]
+    resources = ["*"] # StopQuery has no resource type
+  }
+}
+
+resource "aws_iam_role_policy" "grafana_logs_read" {
+  name   = "cloudwatch-logs-read"
+  role   = aws_iam_role.grafana.id
+  policy = data.aws_iam_policy_document.grafana_logs_read.json
+}
+
+# ---------------------------------------------------------------------------------------------
+# 15. Fluent Bit (Pod Identity: observability/fluent-bit) - send container logs to one log group
+#     The log group is created by Terraform (modules/monitoring: retention, KMS), so Fluent Bit
+#     may only add streams and events to it, never create or delete groups.
+# ---------------------------------------------------------------------------------------------
+resource "aws_iam_role" "fluent_bit" {
+  name               = "${var.name_prefix}-fluent-bit"
+  description        = "Fluent Bit (observability/fluent-bit): write container logs to the application log group"
+  assume_role_policy = data.aws_iam_policy_document.pod_identity_trust.json
+}
+
+data "aws_iam_policy_document" "fluent_bit" {
+  statement {
+    sid     = "WriteApplicationLogs"
+    actions = ["logs:CreateLogStream", "logs:PutLogEvents", "logs:DescribeLogStreams"]
+
+    resources = [
+      "${local.log_group_arn}:${var.application_log_group_name}",
+      "${local.log_group_arn}:${var.application_log_group_name}:*",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "fluent_bit" {
+  name   = "application-logs-write"
+  role   = aws_iam_role.fluent_bit.id
+  policy = data.aws_iam_policy_document.fluent_bit.json
 }

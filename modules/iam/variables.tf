@@ -37,3 +37,13 @@ variable "route53_zone_arn" {
   description = "Hosted zone external-dns may change"
   type        = string
 }
+
+variable "application_log_group_name" {
+  description = "Log group Fluent Bit writes the cluster's container logs to (modules/monitoring)"
+  type        = string
+}
+
+variable "grafana_log_group_names" {
+  description = "Log groups Grafana may read and query; a name may end in /* for every group under it"
+  type        = list(string)
+}
